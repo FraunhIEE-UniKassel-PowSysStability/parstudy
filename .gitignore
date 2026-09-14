@@ -1,0 +1,11 @@
+work_in_progress
+dist
+.pytest_cache
+**/__pycache__/
+venv/
+.venv/
+/.quarto/
+/_site/
+/_freeze/
+**/*.quarto_ipynb
+*.html

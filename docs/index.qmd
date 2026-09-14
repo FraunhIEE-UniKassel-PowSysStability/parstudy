@@ -1,0 +1,61 @@
+---
+title: "parstudy"
+---
+
+parstudy runs **parameter and variant studies** on simulation models, independent of the simulation backend.
+
+You describe each quantity to vary on its own as a `ModelParameter` - its `name`, the `values` to sweep, an optional `default` (the mean of `values` if you omit it), and an optional list of model attributes it `affects`:
+
+```python
+import parstudy as ps
+
+inertia = ps.ModelParameter("inertia", ps.linspace(2.0, 10.0, 5), affects=[(model, "inertia")])
+```
+
+You give a `Study` **one** callable that does everything for a run - set the values, simulate, reduce the output - and returns the scalar results plus the raw artefact:
+
+```python
+def evaluate(values):
+    model.inertia = values["inertia"]
+    model.damping = values["damping"]
+    raw = simulate(model)
+    return {"nadir": float(raw["f"].min())}, raw
+
+study = ps.Study([inertia, damping], evaluate)
+results = study.run()          # one-at-a-time: each parameter swept, the others at default
+```
+
+`Study.run()` snapshots the affected model attributes, sweeps the parameters, restores them afterwards (even on error), and returns a `StudyResults`:
+
+```python
+results.evaluations            # MultiIndex table: ("parameters", name) and ("results", metric)
+results.varied                 # Series alongside it - which parameter each run swept
+results.evaluations_normalized # the same table as z-scores
+results.affected_values        # value of every affected attribute, per run
+results.correlation()          # parameter x metric
+results.regression(standardized=True)   # comparable sensitivity coefficients
+results.sobol_indices()        # first-order + total-effect indices (with strategy=sobol)
+results.plot(); results.tornado("nadir"); results.parallel_coordinates()
+results.raw(3)                  # the full artefact of run 3
+```
+
+Change the design with one argument - `strategy="grid"`, `ps.latin_hypercube(120)`, `ps.sobol(256)`, `ps.from_design("design.csv")` - or stream raw results to disk with `run(raw_store="dir")` and then `run(resume=True)` / `run(parallel=N)`.
+
+Have a look at the [tutorials](tutorials/overview.qmd) to get started.
+
+## Installation
+
+```
+pip install -e .                 # numpy + pandas only
+pip install -e ".[viz]"          # + matplotlib (all plots)
+pip install -e ".[sampling]"     # + scipy   (sobol strategy / indices)
+pip install -e ".[parallel]"     # + joblib  (run(parallel=N))
+pip install -e ".[all]"          # everything above
+```
+
+## Design
+
+- **Parameters are declarations.** Each is just a `name`, `values`, a `default` and the attributes it `affects`. Whether and how they are combined is decided by the `Study` strategy, not baked into the parameter.
+- **One callable defines a study.** `evaluate(values)` (optionally `evaluate(values, context)`) does all parameter setting, simulation and evaluation, and returns `(scalars, raw)`.
+- **Results are one table.** MultiIndex columns split parameters from results; `varied` rides alongside as a Series; correlation, regression, Sobol indices and the plots build on that.
+- **Restore, resume, parallel.** Affected model attributes are restored after the study; `raw_store` puts raw artefacts on disk so an interrupted study can resume and runs can be parallelised.

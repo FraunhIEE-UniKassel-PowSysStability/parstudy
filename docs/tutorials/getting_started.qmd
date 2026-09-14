@@ -1,0 +1,441 @@
+---
+title: "parstudy - Getting Started"
+toc: true
+number-sections: true
+format:
+  html: default
+jupyter: parstudy
+---
+
+```{python}
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+import parstudy as ps
+```
+
+# Why not just a `for` loop?
+
+A parameter study is conceptually simple: change one input of a simulation model, run it, record some numbers, repeat. It is tempting to write it as a loop:
+
+```python
+records = []
+for H in [2, 4, 6, 8, 10]:
+    model.inertia = H
+    result = simulate(model)
+    records.append({"inertia": H, "nadir": result["x"].min()})
+model.inertia = 4            # ... remember to put it back
+df = pd.DataFrame(records)
+```
+
+That works for exactly this study. But a loop like this mixes several separate concerns: *what* to vary and over which range, running the model, reducing a run to numbers, collecting the numbers into a table, and restoring the model afterwards. Every new study re-implements all of them, slightly differently. Add a second parameter and you rewrite the loop. Want "vary each parameter while holding the others at their default" and the bookkeeping - reset the others, don't forget the baseline, don't double-count - gets fiddly. If the run raises halfway through, the model is left dirty. And the table has whatever ad-hoc shape you gave it, so every downstream analysis is bespoke too.
+
+`parstudy` splits this into two things you write and everything else it does for you:
+
+| you write | parstudy does |
+|---|---|
+| a `ModelParameter` per quantity - `name`, `values`, an optional `default`, an optional list of model attributes it `affects` | picks which combinations to visit (the strategy) |
+| one `evaluate(values)` callable - set the values, simulate, reduce to `(scalars, raw)` | runs them (serial, parallel or resumed), restores the affected model attributes, builds one tidy table, and gives you correlation / regression / Sobol indices / plots on top |
+
+The parameter definitions are reusable. The pipeline is one function. Switching from one-at-a-time to a full grid, a Latin-hypercube sample or a Sobol design is one argument.
+
+# A simulation model
+
+parstudy never imports your model or your simulator - it only calls the `evaluate` function you give it. Any model works. For this tutorial we use a small, self-contained one: **a fleet of `n` independent second-order units**, each hit by a step disturbance at `t = 0`, and we watch the fleet average.
+
+$$m_i\,\ddot{x}_i + c\,\dot{x}_i + k\,x_i = -F , \qquad X(t) = \frac{1}{n}\sum_i x_i(t)$$
+
+(Read it as `n` generators on a grid, `n` tanks feeding a reservoir, `n` vehicles in a platoon - the mathematics is the same.) The masses are set by a base value and a *spread* that fans them out around that base while keeping the mean fixed.
+
+```{python}
+class Fleet:
+    """n independent second-order units disturbed by a step force at t=0."""
+
+    def __init__(self, n=6):
+        self.n = n
+        self.base_mass = 1.0     # mean unit mass
+        self.mass_spread = 0.0   # 0 = all equal; 0.5 = masses span +-50% of the base
+        self.damping = 0.6       # shared c
+        self.stiffness = 1.0     # shared k
+        self.force = 1.0         # step disturbance F
+
+    def unit_masses(self):
+        centered = 2 * np.arange(self.n) / (self.n - 1) - 1        # -1 .. +1
+        return self.base_mass * (1 + self.mass_spread * centered)
+
+    def simulate(self, tstop=30.0, dt=0.01):
+        steps = int(tstop / dt)
+        t = np.arange(steps) * dt
+        m = self.unit_masses()
+        x = np.zeros(self.n)
+        v = np.zeros(self.n)
+        X = np.empty(steps)
+        for k in range(steps):
+            X[k] = x.mean()
+            a = (-self.damping * v - self.stiffness * x - self.force) / m
+            v += dt * a
+            x += dt * v
+        return pd.DataFrame({"X": X}, index=pd.Index(t, name="t"))
+
+
+fleet = Fleet()
+fleet.simulate()["X"].plot(ylabel="fleet average X", title="baseline response");
+```
+
+# Defining parameters
+
+Each quantity you want to vary is a `ModelParameter`. It is a **declaration**, defined on its own - it does not know about the other parameters or how they will be combined:
+
+- **`name`** - identifier, used as a column in the results table.
+- **`values`** - the values to sweep. Build them however you like: a literal list, `ps.linspace(...)`, `ps.arange(...)`, `np.geomspace(...)`.
+- **`default`** *(optional)* - the value the parameter holds while a *different* parameter is being varied. If you omit it, it is the **mean of `values`** (or `values[0]` when the values are not numeric).
+- **`affects`** *(optional)* - a list of `(object, "attribute")` pairs in the model that this parameter changes. parstudy records their values before the study and **restores them afterwards**, and reads them back on every run into a frame you can inspect.
+
+```{python}
+mass = ps.ModelParameter("mass", ps.linspace(0.5, 2.0, 5), affects=[(fleet, "base_mass")])
+damping = ps.ModelParameter("damping", ps.linspace(0.2, 1.2, 5), affects=[(fleet, "damping")])
+stiffness = ps.ModelParameter("stiffness", [0.6, 0.9, 1.2, 1.5], affects=[(fleet, "stiffness")])
+spread = ps.ModelParameter("spread", ps.linspace(0.0, 0.9, 5),
+                           default=0.0, affects=[(fleet, "mass_spread")])
+
+parameters = [mass, damping, stiffness, spread]
+```
+
+Because the parameters are independent objects, you can keep a library of them and recombine them per study. `Study.default_parameters()` shows the value each one takes when it is *not* the one being swept:
+
+```{python}
+ps.Study(parameters, lambda v: {}).default_parameters()
+```
+
+`spread` defaults to `0.0` because we said so; the others default to the mean of their sweep.
+
+## Applying, combining and holding back a parameter
+
+Every parameter above declared `affects`, so before each serial run the `Study`
+writes that run's value into the listed attributes for you (and restores them all
+at the end). Three knobs change how:
+
+- **`mode`** - `"set"` (default) writes the value verbatim; `"multiply"` / `"add"`
+  combine it with the attribute's captured baseline. A `mode="multiply"`
+  parameter with `default=1.0` sweeps a *factor* - one axis for many
+  differently-valued objects, and a no-op on every run where it is not the one
+  being swept.
+- **`auto_apply=False`** - keep `affects` for the snapshot / restore / audit
+  trail but let `evaluate` do the writing itself (a value spread unevenly across
+  objects, a DSL array, a derived quantity).
+- **`affects_simulation=False`** - a hint you can read in `evaluate` (e.g. to
+  reuse a cached simulation) for a parameter that only changes post-processing.
+
+To reproduce one run's model state outside `run()` - in a GUI, say -
+`study.apply_values(row)` (a row of `study.design()`) and `study.restore_model()`.
+
+# The `evaluate` callable
+
+A `Study` calls **one** function per run:
+
+```
+evaluate(values)  ->  (evaluated, raw)
+```
+
+`values` is `{parameter_name: value}` for that run. The parameters' `affects` are
+already in the model; `evaluate` does any remaining setup, runs the model,
+reduces the output, and returns
+
+- **`evaluated`**: a flat mapping of **scalar** results. These become the metric columns of the results table.
+- **`raw`**: the full artefact of the run (here the `X(t)` DataFrame). Kept in memory, or written to disk (see [Storing raw results on disk](#storing-raw-results-on-disk-resume-parallel)).
+
+Here every parameter declares `affects`, so the four assignments are done for us -
+but writing them anyway is harmless, and what you would do for a parameter
+without `affects`:
+
+```{python}
+def evaluate(values):
+    fleet.base_mass = values["mass"]
+    fleet.damping = values["damping"]
+    fleet.stiffness = values["stiffness"]
+    fleet.mass_spread = values["spread"]
+
+    raw = fleet.simulate()
+    x = raw["X"]
+    steady = float(x.iloc[-1])
+    outside_band = np.where(np.abs(x.to_numpy() - steady) > 0.02)[0]
+    evaluated = {
+        "nadir": float(x.min()),                                   # deepest deflection
+        "peak_time": float(x.idxmin()),                            # when it happens
+        "steady_state": steady,                                    # final value ( = -F/k )
+        "settling_time": float(x.index[outside_band[-1]]) if len(outside_band) else 0.0,
+    }
+    return evaluated, raw
+```
+
+If you only care about the scalars you can `return evaluated` on its own - `raw` is then `None`.
+
+# A one-at-a-time study
+
+Hand the parameters and the callable to a `Study` and call `run()`. The default strategy, `one_at_a_time`, runs a **baseline** with every parameter at its default, then each parameter swept over its `values` with all the others held at default.
+
+```{python}
+study = ps.Study(parameters, evaluate)
+results = study.run(verbose=1)
+results
+```
+
+`verbose=1` prints one line per run; `verbose=2` also prints the evaluated dict.
+
+The affected model attributes are back where they started - `run()` snapshots every `affects` target and restores it on exit, even if a run raises:
+
+```{python}
+fleet.base_mass, fleet.damping, fleet.stiffness, fleet.mass_spread
+```
+
+## The results table
+
+`results.evaluations` is one row per run with **MultiIndex columns**: a `parameters` block (every parameter's value that run) and a `results` block (every scalar from `evaluate`).
+
+```{python}
+results.evaluations.round(3)
+```
+
+`results.varied` is a `Series` *alongside* the table saying which parameter each run swept (`baseline` for the all-defaults run):
+
+```{python}
+results.varied.value_counts()
+```
+
+Pull out one block, or one metric, with ordinary pandas:
+
+```{python}
+results.evaluations["results"].round(3).head()
+```
+
+`results.evaluations_normalized` is the same table as z-scores (per column, constant columns become 0) - useful for putting parameters and metrics on a common scale before comparing or plotting:
+
+```{python}
+results.evaluations_normalized["results"].round(2).head()
+```
+
+## Affected attributes per run
+
+Because every parameter declared `affects`, parstudy also records the value of each affected model attribute on **every run** in `results.affected_values`. Its columns are a `(object, attribute)` MultiIndex:
+
+```{python}
+results.affected_values.round(3).head(8)
+```
+
+This is the audit trail of what was actually written into the model. It is most useful when a parameter's setting logic is non-trivial (a value spread across many objects, a unit conversion, a derived quantity) and you want to confirm what the model saw.
+
+# Evaluating the study
+
+Because every run is in one table with a known schema, the analysis is built in.
+
+## Correlation
+
+`correlation()` gives the correlation of each swept parameter with each metric. For `one_at_a_time` each figure uses only the runs where that parameter was varied, plus the baseline.
+
+```{python}
+results.correlation().round(2)
+```
+
+`mass` correlates negatively with `nadir` (heavier units deflect further, and `nadir` is negative); `damping` positively. `steady_state` is `-F/k`, so it tracks `stiffness` and ignores the rest (those entries sit near zero, or `NaN` for a metric that came out exactly constant). Use `method="spearman"` for monotonic-but-not-linear relationships.
+
+## Regression
+
+`regression()` fits an ordinary least-squares line of each metric against each swept parameter:
+
+```{python}
+results.regression().round(3)
+```
+
+With `standardized=True` both sides are z-scored first, so the slope is a **standardized coefficient** - dimensionless and comparable across parameters (which one moves this metric most?):
+
+```{python}
+std = results.regression(standardized=True)
+std.pivot(index="parameter", columns="metric", values="slope").round(2)
+```
+
+## Plot
+
+`plot()` draws every metric against every swept parameter - one row per metric, one column per parameter:
+
+```{python}
+results.plot();
+```
+
+# Accessing raw results
+
+`results.raw(run)` returns the raw artefact of a run (from memory, or transparently reloaded from disk):
+
+```{python}
+deep = results.raw(results.varied[results.varied == "mass"].index[-1])   # largest mass
+shallow = results.raw(results.varied[results.varied == "mass"].index[0]) # smallest mass
+ax = deep["X"].plot(label="mass = 2.0")
+shallow["X"].plot(ax=ax, label="mass = 0.5", ylabel="fleet average X")
+ax.legend();
+```
+
+`results.evaluated(run)` returns the full evaluated mapping (including any non-scalar entries you put there). `results.ensemble("X")` stacks one column of every run's raw DataFrame into an ensemble, columns labelled by run:
+
+```{python}
+results.ensemble("X").plot(legend=False, alpha=0.4, ylabel="fleet average X",
+                           title="every run in the study");
+```
+
+# Storing raw results on disk, resume, parallel
+
+For a large study, keeping every raw time series in memory is wasteful. Pass `raw_store=` a directory and each run's `raw` is written there instead (`pickle` by default, or `raw_format="parquet"` / `"csv"` for pandas objects). `results.raw(run)` then reloads it on demand.
+
+```{python}
+import tempfile, pathlib
+
+store = pathlib.Path(tempfile.mkdtemp()) / "fleet_study"
+disk_results = ps.Study(parameters, evaluate, raw_store=store).run()
+sorted(p.name for p in store.iterdir())[:4]
+```
+
+Two things follow from having the runs on disk:
+
+- **Resume.** If the study is interrupted, `run(resume=True)` re-reads what finished and only runs the rest.
+
+  ```{python}
+  ps.Study(parameters, evaluate, raw_store=store).run(resume=True)  # nothing left to do
+  ```
+
+- **Parallel.** `run(parallel=N)` spreads the runs over `N` worker processes (needs `joblib`). Workers are isolated, so `evaluate` must be picklable and self-contained (build or reach the model inside it), and model snapshot/restore and `affected_values` are skipped.
+
+  ```python
+  ps.Study(parameters, evaluate_selfcontained, raw_store=store).run(parallel=4)
+  ```
+
+# Switching strategy
+
+The same parameter definitions run under a different design by changing one argument.
+
+## Full grid
+
+```{python}
+grid_results = ps.Study(parameters, evaluate, strategy="grid").run()
+len(grid_results.records), grid_results.evaluations.shape
+```
+
+`"grid"` is the full Cartesian product of every parameter's `values` (here 5 x 5 x 4 x 5 = 500 runs).
+
+## Latin hypercube
+
+`ps.latin_hypercube(n, seed=...)` draws `n` space-filling samples over each parameter's `[min(values), max(values)]` range - far fewer runs than a grid for a similar picture of the whole space.
+
+```{python}
+lhs_results = ps.Study(parameters, evaluate, strategy=ps.latin_hypercube(120, seed=0)).run()
+lhs_results.evaluations["parameters"].describe().round(2)
+```
+
+## Sobol sensitivity indices
+
+`ps.sobol(n, seed=...)` lays out a Saltelli sample (`n * (d + 2)` runs). `results.sobol_indices()` turns it into **first-order** (`S1`, the effect of a parameter on its own) and **total-effect** (`ST`, including its interactions) variance-based sensitivity indices. Needs `scipy`.
+
+```{python}
+sob = ps.Study(parameters, evaluate, strategy=ps.sobol(256, seed=0)).run()
+indices = sob.sobol_indices()
+indices["nadir"].round(3)
+```
+
+```{python}
+fig, ax = plt.subplots(figsize=(7, 3))
+idx = indices["settling_time"].sort_values("ST")
+y = np.arange(len(idx))
+ax.barh(y - 0.2, idx["S1"], height=0.4, label="S1 (first order)")
+ax.barh(y + 0.2, idx["ST"], height=0.4, label="ST (total effect)")
+ax.set_yticks(y); ax.set_yticklabels(idx.index)
+ax.set_xlabel("Sobol index - settling_time"); ax.legend();
+```
+
+A gap between `ST` and `S1` for a parameter means it acts partly *through interactions* with the others.
+
+## Your own strategy
+
+A strategy can be any callable `parameters -> iterable of (varied, values)`; pass one for adaptive refinement, an externally generated design, importance sampling, etc.
+
+# More plots
+
+These take a run set (a grid or a sample works best) and summarise it.
+
+## Tornado
+
+`tornado(metric)` uses the one-at-a-time rows: for each parameter, the metric at its smallest and largest value relative to the baseline, sorted by swing. The at-a-glance "what matters most".
+
+```{python}
+results.tornado("settling_time");
+```
+
+## Parallel coordinates
+
+`parallel_coordinates(color=...)` draws every run as a line across all parameters and metrics (each axis min-max scaled). Good for spotting which parameter regions produce which outcomes.
+
+```{python}
+lhs_results.parallel_coordinates(color="settling_time");
+```
+
+## Scatter matrix
+
+`scatter_matrix(metric, color=...)` is a row of scatter plots of one metric against each parameter, coloured by another quantity.
+
+```{python}
+lhs_results.scatter_matrix("nadir", color="damping");
+```
+
+## Ensemble bands
+
+`ensemble_bands(column)` overlays the median and a percentile envelope of a raw time series across all runs - the spread of trajectories the study covers.
+
+```{python}
+lhs_results.ensemble_bands("X", quantiles=(0.1, 0.5, 0.9));
+```
+
+# Export and replay a design
+
+`study.export_design(path)` writes the planned run matrix to CSV; `ps.from_design(path)` replays it (or any DataFrame with one column per parameter and an optional `varied` column). Use it to review a design before spending compute, to hand a run matrix to a colleague, or to re-run exactly the same points later.
+
+```{python}
+design_path = store.parent / "design.csv"
+study.export_design(design_path)
+pd.read_csv(design_path).head()
+```
+
+```{python}
+replayed = ps.Study(parameters, evaluate, strategy=ps.from_design(design_path)).run()
+replayed.evaluations.equals(results.evaluations)
+```
+
+# Diff two studies
+
+`ps.diff(before, after)` runs the same design through two models (or two versions of one) and reports, per matched run, how each metric moved. This is the "I changed the model - what did it do to my results?" check.
+
+```{python}
+baseline = ps.Study(parameters, evaluate, strategy="grid").run()
+
+def evaluate_stiffer(values):
+    ev, raw = evaluate({**values, "stiffness": values["stiffness"] * 1.1})
+    return ev, raw
+
+after = ps.Study(parameters, evaluate_stiffer, strategy="grid").run()
+ps.diff(baseline, after).describe().round(3)
+```
+
+Every `steady_state` shifts (it is `-F/k` and `k` went up 10 %); the transient metrics move less. `relative=True` reports fractional changes instead.
+
+# The run context
+
+If `evaluate` takes a **second argument**, it receives a `RunContext` with `run` (index), `n_runs`, `varied` (the parameter being swept, or `None`) and `raw_dir`. Use it for progress, for per-run artefact names, or to branch behaviour on which parameter is moving.
+
+```{python}
+def evaluate_with_context(values, context):
+    ev, raw = evaluate(values)
+    ev["run_id"] = context.run
+    if context.varied == "damping":
+        ev["note"] = 1.0          # flag the damping sweep rows
+    return ev, raw
+
+ps.Study(parameters, evaluate_with_context).run().evaluations["results"].filter(
+    ["nadir", "run_id", "note"]
+).head()
+```

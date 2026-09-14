@@ -1,0 +1,14 @@
+---
+title: parstudy
+format:
+  html:
+    toc: false
+---
+
+<!-- Quarto needs a project-root index page to know where the bare "/" of the
+     rendered site should land; the actual home page content lives in
+     docs/index.qmd (linked from the navbar) to match the layout of the
+     sibling packages (trimes, powfacpy). -->
+<meta http-equiv="refresh" content="0; URL='docs/index.html'" />
+
+Redirecting to the [parstudy homepage](docs/index.qmd)...

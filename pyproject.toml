@@ -1,0 +1,69 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "parstudy"
+dynamic = ["version"]
+authors = [
+  { name = "Sciemon", email = "simon.eberlein@gmx.de" },
+]
+description = "Backend-agnostic parameter and variant studies for simulations"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+keywords = [
+  "parameter study",
+  "sensitivity analysis",
+  "sobol",
+  "latin hypercube",
+  "simulation",
+  "design of experiments",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "Topic :: Scientific/Engineering",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Typing :: Typed",
+]
+# The whole package - parameters, study, results, correlation, regression - runs on numpy + pandas alone.
+dependencies = [
+  "numpy >= 1.24",
+  "pandas >= 2.0",
+]
+
+[project.optional-dependencies]
+# StudyResults.plot / tornado / parallel_coordinates / scatter_matrix / ensemble_bands, and the tutorials
+viz = ["matplotlib >= 3.7"]
+# the sobol(n) strategy and StudyResults.sobol_indices()
+sampling = ["scipy >= 1.10"]
+# Study.run(parallel=N)
+parallel = ["joblib >= 1.3"]
+all = ["matplotlib >= 3.7", "scipy >= 1.10", "joblib >= 1.3"]
+test = ["pytest >= 7.0", "matplotlib >= 3.7", "scipy >= 1.10", "joblib >= 1.3"]
+dev = ["pytest >= 7.0", "matplotlib >= 3.7", "scipy >= 1.10", "joblib >= 1.3", "ruff", "build", "twine"]
+
+[project.urls]
+"Homepage" = "https://github.com/FraunhIEE-UniKassel-PowSysStability/parstudy"
+"Repository" = "https://github.com/FraunhIEE-UniKassel-PowSysStability/parstudy"
+"Bug Tracker" = "https://github.com/FraunhIEE-UniKassel-PowSysStability/parstudy/issues"
+"Changelog" = "https://github.com/FraunhIEE-UniKassel-PowSysStability/parstudy/blob/main/CHANGELOG.md"
+
+[tool.hatch.version]
+path = "src/parstudy/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/parstudy"]
+
+[tool.pytest.ini_options]
+minversion = "7.0"
+testpaths = ["tests"]
+addopts = "-ra"
+pythonpath = ["src"]

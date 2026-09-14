@@ -1,0 +1,23 @@
+---
+title: Overview
+toc: true
+number-sections: true
+jupyter: parstudy
+---
+
+The following tutorials illustrate *parstudy*.
+
+# Getting Started
+
+The [getting-started tutorial](getting_started.qmd) works through a complete study on a small self-contained model (no external simulator). It covers:
+
+- why a `ModelParameter` object beats a hand-written `for` loop (or asking an LLM to write one);
+- defining parameters as declarations - `name`, `values`, `default` (the mean of `values` by default), and the model attributes they `affects`;
+- the single `evaluate(values) -> (scalars, raw)` callable that does all setting, simulating and evaluating;
+- the default one-at-a-time strategy and the tidy MultiIndex results table (`evaluations`, the `varied` Series, `evaluations_normalized`, `affected_values`);
+- evaluating the study - `correlation()`, `regression(standardized=...)`, `plot()` - and reading back the raw artefact of any run;
+- storing raw results on disk, resuming an interrupted study, and parallel execution;
+- other strategies - full grid, `latin_hypercube`, and `sobol` with `sobol_indices()`;
+- the tornado, parallel-coordinates, scatter-matrix and ensemble-band plots;
+- exporting and replaying a design, and `diff`-ing two studies after a model change;
+- the optional `RunContext` second argument to `evaluate`.
