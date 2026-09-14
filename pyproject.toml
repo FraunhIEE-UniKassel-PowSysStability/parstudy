@@ -67,3 +67,9 @@ minversion = "7.0"
 testpaths = ["tests"]
 addopts = "-ra"
 pythonpath = ["src"]
+
+[tool.ruff.lint]
+ignore = [
+  "PYI034", # __new__ returning Self needs typing.Self (py3.11+); package supports 3.10
+  "TRY004", # RuntimeError is intentional here, not a type-check failure
+]
