@@ -14,6 +14,7 @@ The core runs on numpy + pandas alone. `plot*` needs matplotlib (`parstudy[viz]`
 """
 
 from parstudy.parameters import UNSET, ModelParameter, arange, linspace
+from parstudy.paths import get_path, set_path, with_paths
 from parstudy.results import RunRecord, StudyResults, diff
 from parstudy.strategies import (
     FromDesign,
@@ -42,9 +43,12 @@ __all__ = [
     "arange",
     "diff",
     "from_design",
+    "get_path",
     "grid",
     "latin_hypercube",
     "linspace",
     "one_at_a_time",
+    "set_path",
     "sobol",
+    "with_paths",
 ]

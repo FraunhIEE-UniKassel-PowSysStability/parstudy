@@ -5,7 +5,7 @@ A `ModelParameter` is a declaration, not a piece of behaviour:
 - `name` - identifier, used as a column in the results table;
 - `values` - the values to sweep;
 - `default` - optional; the value the parameter holds while *another* parameter is varied. If omitted it is the **mean of `values`**, falling back to `values[0]` when the values are not numeric;
-- `affects` - optional list of `(object, "attribute")` pairs in the model that this parameter changes. parstudy records their values before the study and restores them afterwards, and (if given) reads them back on every run into `StudyResults.affected_values`.
+- `affects` - optional list of `(object, "attribute")` pairs in the model that this parameter changes (for a nested dict or list, the "attribute" is a dotted path such as ``"grid.shortCircuitRatio"``, see `parstudy.paths`). parstudy records their values before the study and restores them afterwards, and (if given) reads them back on every run into `StudyResults.affected_values`.
 - `mode` - how a swept value reaches the affected attributes: `"set"` writes it verbatim, `"multiply"` / `"add"` combine it with each attribute's captured baseline (so `values` are then multipliers / offsets, one sweep axis for many differently-valued objects). Only used when `auto_apply` is on.
 - `auto_apply` - if true (default) and `affects` is given, the serial `Study` writes the value into every affected attribute (respecting `mode`) *before* calling `evaluate`, and restores them afterwards. Turn it off for a parameter whose model mutation `evaluate` does itself (a per-object gradient, a DSL array) while still declaring `affects` for snapshot / restore / audit.
 - `affects_simulation` - a hint (parstudy only stores and exposes it) that a consumer can read to skip re-running an expensive simulation for a parameter that only changes post-processing.
@@ -20,6 +20,8 @@ from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
+
+from parstudy.paths import get_path, is_path_target, set_path
 
 
 class _Unset:
@@ -56,11 +58,15 @@ def arange(start: float, stop: float, step: float) -> list[float]:
 # reading / writing an attribute on a model object
 # --------------------------------------------------------------------------- #
 # PowerFactory objects use GetAttribute / SetAttribute; plain Python objects use
-# getattr / setattr. parstudy never imports PowerFactory - it just probes for the
-# methods.
+# getattr / setattr; nested dicts and lists (e.g. a configuration read from
+# JSON) are addressed by a dotted path (see `parstudy.paths`). parstudy never
+# imports PowerFactory - it just probes for the methods.
 
 
 def get_attribute(obj: Any, attr: str) -> Any:
+    """The value of `attr` of `obj`: `GetAttribute`, a path into a dict or list, or `getattr`."""
+    if is_path_target(obj):
+        return get_path(obj, attr)
     getter = getattr(obj, "GetAttribute", None)
     if callable(getter):
         return getter(attr)
@@ -68,6 +74,10 @@ def get_attribute(obj: Any, attr: str) -> Any:
 
 
 def set_attribute(obj: Any, attr: str, value: Any) -> None:
+    """Set `attr` of `obj` to `value`: `SetAttribute`, a path into a dict or list, or `setattr`."""
+    if is_path_target(obj):
+        set_path(obj, attr, value)
+        return
     setter = getattr(obj, "SetAttribute", None)
     if callable(setter):
         setter(attr, value)
@@ -90,7 +100,7 @@ class ModelParameter:
         name: identifier; used as a column name in the results table.
         values: the values to sweep.
         default: the value held while another parameter is varied. Defaults to `mean(values)`, or `values[0]` if the values are not numeric.
-        affects: `(object, "attribute")` pairs the parameter changes in the model. Their original values are captured when the study starts and restored when it ends (via `GetAttribute`/`SetAttribute` if the object has them, else `getattr`/`setattr`). State that cannot be written as `(object, attribute)` - a DSL array, say - is the user's responsibility to restore.
+        affects: `(object, "attribute")` pairs the parameter changes in the model. Their original values are captured when the study starts and restored when it ends (via `GetAttribute`/`SetAttribute` if the object has them, a dotted path such as ``"grid.scr"`` into a dict or list, else `getattr`/`setattr`). State that cannot be written as `(object, attribute)` - a DSL array, say - is the user's responsibility to restore.
         mode: `"set"` (default), `"multiply"` or `"add"` - how `auto_apply` combines a swept value with each affected attribute's captured baseline.
         auto_apply: if true (default), a serial `Study` writes the swept value into every `affects` target before `evaluate` runs. Set false to keep `affects` for restore/audit only and let `evaluate` do the mutation.
         affects_simulation: hint for consumers (parstudy just stores it); false marks a parameter that only influences post-processing.
