@@ -171,12 +171,37 @@ class StudyResults:
     # ------------------------------------------------------------------ #
     # analysis
     # ------------------------------------------------------------------ #
-    def correlation(self, method: str = "pearson") -> pd.DataFrame:
+    def _metric_names(self, metrics: str | list[str] | None = None, numeric_only: bool = False) -> list[str]:
+        """The metrics an analysis uses: `metrics` (one name or a list; default all), without the boolean ones if `numeric_only`."""
+        names = _as_list(metrics, self.metrics)
+        unknown = [m for m in names if m not in self.metrics]
+        if unknown:
+            raise KeyError(f"unknown metric(s) {unknown}; available: {self.metrics}")
+        if numeric_only:
+            names = [m for m in names if not self._is_boolean_metric(m)]
+        return names
+
+    def _is_boolean_metric(self, name: str) -> bool:
+        """True if every recorded value of metric `name` is a boolean (a flag such as "stable")."""
+        values = [r.evaluated[name] for r in self.records if name in r.evaluated]
+        return bool(values) and all(isinstance(v, (bool, np.bool_)) for v in values)
+
+    def correlation(
+        self,
+        method: str = "pearson",
+        *,
+        metrics: str | list[str] | None = None,
+        numeric_only: bool = False,
+    ) -> pd.DataFrame:
         """Correlation of each swept parameter with each metric.
 
         For `one_at_a_time` each row uses only the runs where that parameter was
         varied plus the baseline. `method`: `"pearson"`, `"spearman"`, `"kendall"`.
+
+        `metrics` restricts the columns to one metric or a list of metrics (in that
+        order; default: all). `numeric_only=True` leaves out boolean metrics (flags).
         """
+        names = self._metric_names(metrics, numeric_only)
         flat = self._flat()
         out: dict[str, dict[str, float]] = {}
         for p in self.swept_parameters():
@@ -189,17 +214,34 @@ class StudyResults:
                     if m in sub and sub[m].nunique() > 1
                     else float("nan")
                 )
-                for m in self.metrics
+                for m in names
             }
-        return pd.DataFrame(out).T.rename_axis("parameter")
+        return pd.DataFrame(out, index=names).T.rename_axis("parameter")
 
-    def regression(self, *, standardized: bool = False) -> pd.DataFrame:
+    def regression(
+        self,
+        *,
+        standardized: bool = False,
+        metrics: str | list[str] | None = None,
+        numeric_only: bool = False,
+        value: str | None = None,
+    ) -> pd.DataFrame:
         """OLS of each metric versus each swept parameter.
 
         Long DataFrame with `slope`, `intercept`, `r_squared` per (parameter, metric).
         With `standardized=True` both sides are z-scored first, so `slope` is the
         standardized coefficient (comparable across parameters) and `intercept` is 0.
+
+        `metrics` restricts the fit to one metric or a list of metrics (default: all);
+        `numeric_only=True` leaves out boolean metrics (flags). With `value` set to
+        `"slope"`, `"intercept"` or `"r_squared"` the result is instead a wide
+        parameter x metric table of that quantity (like `correlation()`), with the
+        metric columns in the order of `metrics`; a pair that could not be fitted
+        (constant parameter or metric) is `NaN`.
         """
+        if value not in (None, "slope", "intercept", "r_squared"):
+            raise ValueError("value must be None, 'slope', 'intercept' or 'r_squared'")
+        names = self._metric_names(metrics, numeric_only)
         flat = self._flat()
         records = []
         for p in self.swept_parameters():
@@ -207,7 +249,7 @@ class StudyResults:
             x = sub[p.name].to_numpy(dtype=float)
             if len(np.unique(x[np.isfinite(x)])) < 2:
                 continue
-            for m in self.metrics:
+            for m in names:
                 y = sub[m].to_numpy(dtype=float)
                 mask = np.isfinite(x) & np.isfinite(y)
                 if mask.sum() < 2:
@@ -231,7 +273,14 @@ class StudyResults:
                         "r_squared": (1 - ss_res / ss_tot) if ss_tot else float("nan"),
                     }
                 )
-        return pd.DataFrame(records)
+        long = pd.DataFrame(records, columns=["parameter", "metric", "slope", "intercept", "r_squared"])
+        if value is None:
+            return long
+        parameters = [p.name for p in self.swept_parameters()]
+        wide = long.pivot(index="parameter", columns="metric", values=value)
+        return wide.reindex(index=[p for p in parameters if p in wide.index], columns=names).rename_axis(
+            index="parameter", columns="metric"
+        )
 
     def sobol_indices(self) -> pd.DataFrame:
         """First-order (`S1`) and total-effect (`ST`) Sobol indices per parameter and metric.

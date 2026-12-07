@@ -23,6 +23,7 @@ results.evaluations                   # MultiIndex table: ("parameters", ...) an
 results.varied                        # Series: which parameter each run swept
 results.correlation()                 # parameter x metric
 results.regression(standardized=True) # comparable sensitivity coefficients
+results.regression(standardized=True, metrics=["peak"], value="slope")  # wide table, chosen metrics
 results.plot()                        # metric vs value, one panel per parameter
 results.raw(3)                        # the full artefact of run 3
 ```

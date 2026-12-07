@@ -226,6 +226,51 @@ def test_correlation_and_regression(model):
     assert row.slope == pytest.approx(1.0)
 
 
+def _flag_study():
+    """A study whose evaluate also returns a flag and a bookkeeping value."""
+    params = [ps.ModelParameter("a", [1.0, 2.0, 3.0], default=0.0), ps.ModelParameter("b", [1.0, 4.0], default=0.0)]
+
+    def evaluate(values):
+        y = 2.0 * values["a"] - values["b"]
+        return {"y": y, "z": values["a"] ** 2, "ok": bool(y > 0), "wall time": 1.0}, None
+
+    return ps.Study(params, evaluate).run()
+
+
+def test_analysis_metric_selection():
+    res = _flag_study()
+    assert set(res.metrics) == {"y", "z", "ok", "wall time"}
+    # metrics: one name or a list, in the given order
+    corr = res.correlation(metrics=["z", "y"])
+    assert list(corr.columns) == ["z", "y"]
+    assert corr.loc["a", "y"] == pytest.approx(1.0)
+    assert list(res.correlation(metrics="y").columns) == ["y"]
+    reg = res.regression(metrics=["y"])
+    assert set(reg["metric"]) == {"y"}
+    with pytest.raises(KeyError):
+        res.regression(metrics=["nope"])
+    # numeric_only drops the boolean flag, keeps the rest
+    assert "ok" in res.correlation().columns
+    assert "ok" not in res.correlation(numeric_only=True).columns
+    assert set(res.regression(numeric_only=True)["metric"]) == {"y", "z", "wall time"}
+
+
+def test_regression_wide_table():
+    res = _flag_study()
+    slopes = res.regression(standardized=True, metrics=["y", "z", "wall time"], value="slope")
+    assert list(slopes.index) == ["a", "b"]
+    assert list(slopes.columns) == ["y", "z", "wall time"]
+    assert slopes.loc["a", "y"] == pytest.approx(1.0)
+    assert slopes.loc["b", "y"] == pytest.approx(-1.0)
+    assert np.isnan(slopes.loc["a", "wall time"])  # constant metric cannot be fitted
+    r2 = res.regression(metrics="y", value="r_squared")
+    assert r2.loc["a", "y"] == pytest.approx(1.0)
+    long = res.regression(metrics="y")
+    assert long.loc[long.parameter == "a", "slope"].iloc[0] == pytest.approx(2.0)  # unstandardized
+    with pytest.raises(ValueError):
+        res.regression(value="bogus")
+
+
 # --------------------------------------------------------------------------- #
 # strategies
 # --------------------------------------------------------------------------- #

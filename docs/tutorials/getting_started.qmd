@@ -250,9 +250,10 @@ results.regression().round(3)
 With `standardized=True` both sides are z-scored first, so the slope is a **standardized coefficient** - dimensionless and comparable across parameters (which one moves this metric most?):
 
 ```{python}
-std = results.regression(standardized=True)
-std.pivot(index="parameter", columns="metric", values="slope").round(2)
+results.regression(standardized=True, value="slope").round(2)
 ```
+
+`value=` (`"slope"`, `"intercept"` or `"r_squared"`) returns that quantity as a wide parameter x metric table; without it you get the long table above. Both `regression()` and `correlation()` take `metrics=` - one metric or a list, in that order - to keep only the results you are interested in, and `numeric_only=True` to leave out boolean metrics: an `evaluate` often also returns status flags (`"converged"`, `"stable"`) or bookkeeping values that are not meant to be regressed.
 
 ## Plot
 
